@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """
 秒杀服务：Redis Lua 原子扣减 + MySQL 落库兜底
-启动: gunicorn -w 4 --threads 16 -b 0.0.0.0:8000 seckill_service:app
+启动: gunicorn -w 2 --threads 8 -b 0.0.0.0:8000 seckill_service:app
+依赖: pip install flask redis pymysql gunicorn
 """
 import os
 import random
@@ -17,6 +18,9 @@ REDIS_HOST = os.getenv("REDIS_HOST", "127.0.0.1")
 REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
 MYSQL_HOST = os.getenv("MYSQL_HOST", "127.0.0.1")
 MYSQL_PORT = int(os.getenv("MYSQL_PORT", "3306"))
+MYSQL_USER = os.getenv("MYSQL_USER", "root")
+MYSQL_PASS = os.getenv("MYSQL_PASS", "root123")
+MYSQL_DB = os.getenv("MYSQL_DB", "seckill")
 
 # 正式下单：判库存 + 记一人一单 + 扣减，三段操作在一个 Lua 里原子完成
 LUA_ORDER = r"""
@@ -53,8 +57,8 @@ def new_order_id():
 
 def db_conn():
     return pymysql.connect(
-        host=MYSQL_HOST, port=MYSQL_PORT, user="root", password="root123",
-        database="seckill", charset="utf8mb4", autocommit=False,
+        host=MYSQL_HOST, port=MYSQL_PORT, user=MYSQL_USER, password=MYSQL_PASS,
+        database=MYSQL_DB, charset="utf8mb4", autocommit=False,
         connect_timeout=5, read_timeout=10, write_timeout=10,
     )
 
@@ -70,8 +74,8 @@ def write_db(user_id, item_id, amount, oid):
             conn.rollback()
             return False
         cur.execute(
-            "INSERT INTO t_order (order_id, user_id, item_id, amount, status) "
-            "VALUES (%s, %s, %s, %s, 1) IGNORE",
+            "INSERT IGNORE INTO t_order (order_id, user_id, item_id, amount, status) "
+            "VALUES (%s, %s, %s, %s, 1)",
             (oid, user_id, item_id, amount),
         )
         conn.commit()
@@ -101,6 +105,8 @@ def sale(user_id, item_id, bench=False):
     executor.submit(write_db, user_id, item_id, amount, oid)   # 异步落库
     return 0, oid                 # 成功
 
+
+# ============ 业务接口 ============
 
 @app.route("/seckill")
 def seckill():
@@ -148,6 +154,87 @@ def health():
         return jsonify(ok=True)
     except Exception as e:
         return jsonify(ok=False, err=str(e)), 500
+
+
+# ============ 演示用只读接口（前端页面用，不改动下单逻辑） ============
+
+def _dict_cur():
+    conn = db_conn()
+    return conn, conn.cursor(pymysql.cursors.DictCursor)
+
+
+@app.route("/api/stats")
+def api_stats():
+    try:
+        conn, cur = _dict_cur()
+        cur.execute("SELECT COUNT(*) AS c FROM t_order")
+        orders = cur.fetchone()["c"]
+        cur.execute("SELECT COUNT(*) AS c FROM t_item")
+        items = cur.fetchone()["c"]
+        conn.close()
+        return jsonify(orders=orders, items=items, redis_keys=r.dbsize())
+    except Exception as e:
+        return jsonify(err=str(e)), 500
+
+
+@app.route("/api/item/<int:item_id>")
+def api_item(item_id):
+    try:
+        conn, cur = _dict_cur()
+        cur.execute("SELECT i.id, i.title, i.price, i.total, s.n AS db_stock "
+                    "FROM t_item i LEFT JOIN t_stock s ON s.item_id = i.id "
+                    "WHERE i.id = %s", (item_id,))
+        row = cur.fetchone()
+        conn.close()
+    except Exception as e:
+        return jsonify(err=str(e)), 500
+    if not row:
+        return jsonify(err="not_found"), 404
+    v = r.get("stock:%s" % item_id)
+    row["price"] = float(row["price"])
+    row["redis_stock"] = int(v) if v is not None else None
+    return jsonify(item=row)
+
+
+@app.route("/api/items")
+def api_items():
+    try:
+        limit = min(int(request.args.get("limit", 12)), 40)
+        offset = int(request.args.get("offset", 0))
+        conn, cur = _dict_cur()
+        cur.execute("SELECT i.id, i.title, i.price, i.total, s.n AS db_stock "
+                    "FROM t_item i LEFT JOIN t_stock s ON s.item_id = i.id "
+                    "ORDER BY i.id LIMIT %s OFFSET %s", (limit, offset))
+        rows = cur.fetchall()
+        conn.close()
+    except Exception as e:
+        return jsonify(err=str(e)), 500
+    out = []
+    for x in rows:
+        v = r.get("stock:%s" % x["id"])
+        x["price"] = float(x["price"])
+        x["redis_stock"] = int(v) if v is not None else None
+        out.append(x)
+    return jsonify(items=out, offset=offset)
+
+
+@app.route("/api/orders")
+def api_orders():
+    try:
+        uid = int(request.args.get("user_id", 0))
+        conn, cur = _dict_cur()
+        cur.execute("SELECT order_id, item_id, amount, status, create_time "
+                    "FROM t_order WHERE user_id = %s "
+                    "ORDER BY create_time DESC LIMIT 20", (uid,))
+        rows = cur.fetchall()
+        conn.close()
+    except Exception as e:
+        return jsonify(err=str(e)), 500
+    for x in rows:
+        x["amount"] = float(x["amount"])
+        x["create_time"] = x["create_time"].strftime("%Y-%m-%d %H:%M:%S")
+        x["status_text"] = {0: "待支付", 1: "已支付", 2: "已取消"}.get(x["status"], str(x["status"]))
+    return jsonify(orders=rows)
 
 
 if __name__ == "__main__":

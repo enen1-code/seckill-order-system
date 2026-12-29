@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>秒杀商城</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;background:#f4f5f7;color:#1a1a1a;padding-bottom:60px}
+header{position:sticky;top:0;z-index:10;background:#fff;padding:10px 14px;display:flex;align-items:center;border-bottom:1px solid #ededed}
+header b{font-size:16px}
+header span{margin-left:auto;font-size:11px;color:#999}
+.hot{margin:12px;background:linear-gradient(135deg,#ff4d6d,#ff8a5c);border-radius:12px;padding:14px;color:#fff}
+.hot .k{font-size:11px;opacity:.85}
+.hot .n{font-size:15px;font-weight:700;margin:4px 0 2px}
+.hot .r{display:flex;align-items:flex-end;gap:8px}
+.hot .p{font-size:22px;font-weight:800}
+.hot button{margin-left:auto;background:#fff;color:#ff2d55;border:0;border-radius:18px;padding:8px 16px;font-weight:700;font-size:13px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:0 12px 12px}
+.card{background:#fff;border-radius:10px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+.card .ph{height:78px;background:linear-gradient(135deg,#fff0e6,#ffe0cc);display:flex;align-items:center;justify-content:center;font-size:28px}
+.card .m{padding:8px 10px}
+.card .t{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .p{color:#ff2d55;font-weight:700;font-size:14px;margin-top:3px}
+.card .s{font-size:11px;color:#999;margin-top:2px}
+.tabbar{position:fixed;left:0;right:0;bottom:0;height:56px;background:#fff;border-top:1px solid #ededed;display:flex}
+.tabbar div{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:#999}
+.tabbar div.on{color:#ff2d55;font-weight:600}
+.tabbar em{font-style:normal;font-size:19px}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:flex-end;z-index:30}
+.sheet.show{display:flex}
+.sb{background:#fff;width:100%;border-radius:14px 14px 0 0;padding:16px 16px 20px}
+.sb h3{margin:0 0 10px;font-size:16px}
+.rw{display:flex;justify-content:space-between;font-size:13px;color:#666;padding:6px 0;border-bottom:1px solid #f5f5f5}
+.rw b{color:#1a1a1a}
+.big{width:100%;margin-top:14px;padding:13px;border:0;border-radius:24px;background:#ff2d55;color:#fff;font-size:15px;font-weight:700}
+.big.gray{background:#e9e9e9;color:#999}
+.ghost{width:100%;margin-top:8px;padding:11px;border:1px solid #ddd;background:#fff;border-radius:24px;font-size:13px;color:#555}
+.toast{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%) scale(.9);background:rgba(0,0,0,.82);color:#fff;padding:10px 18px;border-radius:10px;font-size:13px;max-width:76%;text-align:center;opacity:0;transition:.18s;z-index:60;pointer-events:none}
+.toast.show{opacity:1;transform:translate(-50%,-50%) scale(1)}
+.olist{padding:12px;display:none}
+.it{background:#fff;border-radius:10px;padding:12px;margin-bottom:10px}
+.it .a{display:flex;justify-content:space-between;font-size:13px;font-weight:600}
+.it .b{display:flex;justify-content:space-between;font-size:11px;color:#999;margin-top:6px}
+.tag{background:#e8fff0;color:#00a854;padding:1px 6px;border-radius:4px;font-size:10px}
+.empty{text-align:center;color:#bbb;font-size:13px;padding:50px 0}
+</style>
+</head>
+<body>
+<header><b>秒杀商城</b><span id="stat">加载中…</span></header>
+<div id="hot"></div>
+<div class="grid" id="grid"></div>
+<div class="olist" id="olist"></div>
+<div class="tabbar">
+<div class="on" id="t1" onclick="go(1)"><em>🛍</em>商品</div>
+<div id="t2" onclick="go(2)"><em>📦</em>我的订单</div>
+</div>
+<div class="sheet" id="sheet" onclick="if(event.target===this)hide()"><div class="sb" id="sb"></div></div>
+<div class="toast" id="toast"></div>
+<script>
+var UID = localStorage.getItem("uid") || ("1" + String(Date.now()).slice(-5));
+localStorage.setItem("uid", UID);
+function el(i){ return document.getElementById(i) }
+function toast(m){ var t = el("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(function(){ t.classList.remove("show") }, 1500) }
+function get(u){ return fetch(u).then(function(r){ return r.json() }) }
+function money(x){ return "¥" + Number(x).toFixed(2) }
+function st(i){ return i.redis_stock === null ? "未预热" : "剩 " + i.redis_stock }
+
+function loadTop(){
+  get("/api/stats").then(function(s){ el("stat").textContent = s.err ? "统计失败" : ("订单 " + s.orders + " · 商品 " + s.items) });
+  get("/api/item/3122135").then(function(d){
+    if(d.err){ el("hot").innerHTML = ""; return }
+    var i = d.item;
+    el("hot").innerHTML =
+      '<div class="hot"><div class="k">🔥 今日爆款 · 商品 ' + i.id + '</div>' +
+      '<div class="n">' + i.title + '</div>' +
+      '<div class="r"><div class="p">' + money(i.price) + '</div>' +
+      '<button onclick="openItem(3122135)">立即抢购</button></div>' +
+      '<div class="k" style="margin-top:6px">缓存库存 ' + st(i) + ' · 数据库库存 ' + (i.db_stock === null ? "-" : i.db_stock) + '</div></div>';
+  });
+  get("/api/items?limit=12").then(function(d){
+    if(d.err){ el("grid").innerHTML = '<div class="empty">商品读取失败</div>'; return }
+    var h = "";
+    d.items.forEach(function(i){
+      if(i.id === 3122135) return;
+      h += '<div class="card" onclick="openItem(' + i.id + ')"><div class="ph">🎁</div><div class="m">' +
+           '<div class="t">' + i.title + '</div><div class="p">' + money(i.price) + '</div>' +
+           '<div class="s">' + st(i) + '</div></div></div>';
+    });
+    el("grid").innerHTML = h || '<div class="empty">没有商品</div>';
+  });
+}
+
+function openItem(id){
+  get("/api/item/" + id).then(function(d){
+    if(d.err){ toast("商品不存在"); return }
+    var i = d.item;
+    el("sb").innerHTML =
+      '<h3>' + i.title + '</h3>' +
+      '<div class="rw"><span>商品 ID</span><b>' + i.id + '</b></div>' +
+      '<div class="rw"><span>价格</span><b>' + money(i.price) + '</b></div>' +
+      '<div class="rw"><span>缓存库存（Redis）</span><b>' + (i.redis_stock === null ? "未预热" : i.redis_stock) + '</b></div>' +
+      '<div class="rw"><span>数据库库存（MySQL）</span><b>' + (i.db_stock === null ? "-" : i.db_stock) + '</b></div>' +
+      '<div class="rw"><span>当前用户</span><b>' + UID + '</b></div>' +
+      '<button class="big' + (i.redis_stock === null ? " gray" : "") + '" id="buyBtn" onclick="doBuy(' + i.id + ')">' +
+      (i.redis_stock === null ? "未预热，先重置库存" : "立即抢购") + '</button>' +
+      '<button class="ghost" onclick="doSeed(' + i.id + ')">重置库存为 10（仅 Redis）</button>';
+    el("sheet").classList.add("show");
+  });
+}
+
+function hide(){ el("sheet").classList.remove("show") }
+
+function doSeed(id){
+  fetch("/seed?item_id=" + id + "&stock=10").then(function(){
+    toast("库存已重置为 10"); loadTop(); hide();
+    setTimeout(function(){ openItem(id) }, 350);
+  });
+}
+
+function doBuy(id){
+  var b = el("buyBtn");
+  if(b){ b.className = "big gray"; b.textContent = "抢购中…" }
+  get("/seckill?user_id=" + UID + "&item_id=" + id).then(function(r){
+    if(r.code === 0) toast("抢购成功　单号 " + r.order_id);
+    else if(r.code === 1) toast("已售罄");
+    else if(r.code === 2) toast("你已经买过了，一人一单");
+    else toast("失败：" + (r.msg || "未知"));
+    loadTop(); hide();
+  }).catch(function(){ toast("请求失败，检查服务是否在跑") });
+}
+
+function go(n){
+  el("t1").className = n === 1 ? "on" : "";
+  el("t2").className = n === 2 ? "on" : "";
+  el("hot").style.display = n === 1 ? "" : "none";
+  el("grid").style.display = n === 1 ? "grid" : "none";
+  el("olist").style.display = n === 2 ? "" : "none";
+  if(n === 2) loadOrders();
+}
+
+function loadOrders(){
+  el("olist").innerHTML = '<div class="empty">加载中…</div>';
+  get("/api/orders?user_id=" + UID).then(function(d){
+    if(d.err){ el("olist").innerHTML = '<div class="empty">读取失败：' + d.err + '</div>'; return }
+    if(!d.orders.length){
+      el("olist").innerHTML = '<div class="empty">还没有订单，去抢一件吧<br><span style="font-size:11px">当前用户 ' + UID + '</span></div>';
+      return;
+    }
+    var h = "";
+    d.orders.forEach(function(o){
+      h += '<div class="it"><div class="a"><span>商品 ' + o.item_id + '</span><span>' + money(o.amount) + '</span></div>' +
+           '<div class="b"><span>单号 ' + o.order_id + '</span><span>' + o.create_time + '</span></div>' +
+           '<div class="b"><span class="tag">' + o.status_text + '</span><span>用户 ' + UID + '</span></div></div>';
+    });
+    el("olist").innerHTML = h;
+  });
+}
+
+loadTop();
+</script>
+</body>
+</html>

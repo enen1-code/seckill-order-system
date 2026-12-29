@@ -1,0 +1,11 @@
+data/
+raw/
+*.csv
+*.tsv
+*.gz
+__pycache__/
+*.pyc
+.venv/
+*.log
+hbase/
+mysql/

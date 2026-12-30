@@ -159,3 +159,8 @@ git push origin main
 ```
 
 认证用 GitHub Personal Access Token（classic，需勾 `repo`），用户名 `enen1-code`，密码填 PAT，不能用登录密码。
+
+## 系统架构
+
+![系统架构](docs/figs/system-arch.png)
+
